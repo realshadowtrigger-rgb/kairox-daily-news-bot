@@ -17,7 +17,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Run Daily Briefing (News + YT Comments + IG Creator Spikes)
+      - name: Run Daily Briefing (News + YT Stats & Comments + IG Spikes)
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -26,13 +26,13 @@ jobs:
           IG_USER_ID: ${{ secrets.IG_USER_ID }}
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
           WATCH_IG_USERNAMES: ${{ secrets.WATCH_IG_USERNAMES }}
-        run: python fetch_and_send.py --limit 8
-      - name: Save seen IDs cache
+        run: python fetch_and_send.py --limit 6
+      - name: Save cache & latest_news.json
         run: |
-          if [ -n "$(git status --porcelain seen_links.json)" ]; then
+          if [ -n "$(git status --porcelain seen_links.json yt_stats.json latest_news.json)" ]; then
             git config user.name "kairox-news-bot"
             git config user.email "bot@users.noreply.github.com"
-            git add seen_links.json
-            git commit -m "chore: update seen_links.json"
+            git add seen_links.json yt_stats.json latest_news.json
+            git commit -m "chore: update daily news & yt stats"
             git push
           fi
