@@ -1,9 +1,11 @@
 """
 KAIROX TRIGGER — Daily 9:00 AM IST Telegram Bot (₹0/month, 0 AI tokens)
-Includes 3 features (each activates automatically when its GitHub Secret is set):
-  1. Daily Top 8 Mainstream Gaming News + Freebies + Hinglish Reel Hooks
-  2. YouTube New Comment Alerts (official YouTube Data API v3)
-  3. Favorite Creators' Viral Reel Spike Alerts (official Meta Business Discovery API)
+Includes:
+  1. Daily Top 8 Mainstream Gaming News + Epic/Steam Freebies + Reel Hooks
+  2. Daily YouTube Stats (Subs, Total Views, +24h Delta, Latest 3 Uploads/Shorts)
+  3. YouTube New Comment Alerts (deduplicated via seen_links.json)
+  4. Optional Favorite Creators' Viral Reel Spikes (Meta Business Discovery API)
+  5. Saves latest_news.json (no secrets) so Antigravity on laptop can read today's news.
 """
 
 from __future__ import annotations
@@ -21,7 +23,10 @@ from pathlib import Path
 
 IST = timezone(timedelta(hours=5, minutes=30))
 HEADERS = {"User-Agent": "Mozilla/5.0 (KairoxTriggerNewsBot/1.0)"}
-SEEN_FILE = Path(__file__).parent / "seen_links.json"
+ROOT = Path(__file__).parent
+SEEN_FILE = ROOT / "seen_links.json"
+STATS_FILE = ROOT / "yt_stats.json"
+LATEST_NEWS_FILE = ROOT / "latest_news.json"
 
 MAINSTREAM_PATTERNS = [
     r"\bgta\b", r"grand theft auto", r"\brockstar\b", r"\brdr2\b", r"red dead",
@@ -64,17 +69,17 @@ def is_mainstream(title: str) -> bool:
     return any(rx.search(title) for rx in MAINSTREAM_RE)
 
 
-def load_seen() -> set[str]:
-    if not SEEN_FILE.exists():
-        return set()
+def load_json(path: Path, default):
+    if not path.exists():
+        return default
     try:
-        return set(json.loads(SEEN_FILE.read_text(encoding="utf-8")))
+        return json.loads(path.read_text(encoding="utf-8"))
     except Exception:
-        return set()
+        return default
 
 
-def save_seen(seen: set[str]) -> None:
-    SEEN_FILE.write_text(json.dumps(sorted(seen)[-500:], indent=2), encoding="utf-8")
+def save_json(path: Path, obj) -> None:
+    path.write_text(json.dumps(obj, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 # ---------------------------------------------------------
@@ -181,7 +186,78 @@ def fetch_rss_mainstream(max_items: int = 8) -> list[dict]:
 
 
 # ---------------------------------------------------------
-# 2. YOUTUBE NEW COMMENT ALERTS (YouTube Data API v3)
+# 2. YOUTUBE STATS + DELTA + LATEST 3 UPLOADS
+# ---------------------------------------------------------
+def fetch_youtube_stats(api_key: str, channel_id: str) -> tuple[list[str], dict | None]:
+    if not api_key or not channel_id:
+        return [], None
+    u = (
+        "https://www.googleapis.com/youtube/v3/channels"
+        f"?part=snippet,statistics,contentDetails&id={urllib.parse.quote(channel_id)}"
+        f"&key={urllib.parse.quote(api_key)}"
+    )
+    data = json.loads(http_get(u))
+    items = data.get("items", [])
+    if not items:
+        return [], None
+    ch = items[0]
+    st = ch.get("statistics", {})
+    subs = int(st.get("subscriberCount") or 0)
+    views = int(st.get("viewCount") or 0)
+    vids = int(st.get("videoCount") or 0)
+    uploads_pl = ch.get("contentDetails", {}).get("relatedPlaylists", {}).get("uploads", "")
+
+    prev = load_json(STATS_FILE, {})
+    d_subs = subs - int(prev["subs"]) if "subs" in prev else None
+    d_views = views - int(prev["views"]) if "views" in prev else None
+
+    subs_delta = f" ({d_subs:+d})" if d_subs is not None else ""
+    views_delta = f" ({d_views:+,d})" if d_views is not None else ""
+
+    lines = [
+        f"• <b>Subs:</b> {subs:,}{subs_delta} | <b>Total Views:</b> {views:,}{views_delta} | <b>Videos:</b> {vids}",
+    ]
+
+    # Latest 3 uploads performance
+    latest_list: list[dict] = []
+    if uploads_pl:
+        u_pl = (
+            "https://www.googleapis.com/youtube/v3/playlistItems"
+            f"?part=contentDetails&playlistId={urllib.parse.quote(uploads_pl)}"
+            f"&maxResults=3&key={urllib.parse.quote(api_key)}"
+        )
+        pl_data = json.loads(http_get(u_pl))
+        vid_ids = [i["contentDetails"]["videoId"] for i in pl_data.get("items", []) if "contentDetails" in i]
+        if vid_ids:
+            u_v = (
+                "https://www.googleapis.com/youtube/v3/videos"
+                f"?part=snippet,statistics&id={','.join(vid_ids)}"
+                f"&key={urllib.parse.quote(api_key)}"
+            )
+            v_data = json.loads(http_get(u_v))
+            lines.append("• <b>Latest 3 Uploads:</b>")
+            for v in v_data.get("items", []):
+                vt = html.escape((v["snippet"].get("title") or "").strip()[:52])
+                vs = v.get("statistics", {})
+                vw = int(vs.get("viewCount") or 0)
+                lk = int(vs.get("likeCount") or 0)
+                cm = int(vs.get("commentCount") or 0)
+                lines.append(f"  ↳ <i>{vt}</i> — {vw:,} views • {lk}👍 • {cm}💬")
+                latest_list.append({"id": v["id"], "title": v["snippet"].get("title"), "views": vw, "likes": lk, "comments": cm})
+
+    snapshot = {
+        "updated_at_ist": datetime.now(IST).isoformat(),
+        "channel_title": ch.get("snippet", {}).get("title"),
+        "subs": subs,
+        "views": views,
+        "videos": vids,
+        "latest_uploads": latest_list,
+    }
+    return lines, snapshot
+
+
+# ---------------------------------------------------------
+# 3. YOUTUBE NEW COMMENT ALERTS
 # ---------------------------------------------------------
 def fetch_youtube_new_comments(api_key: str, channel_id: str, seen: set[str]) -> list[str]:
     if not api_key or not channel_id:
@@ -200,18 +276,18 @@ def fetch_youtube_new_comments(api_key: str, channel_id: str, seen: set[str]) ->
             continue
         sn = thread.get("snippet", {}).get("topLevelComment", {}).get("snippet", {})
         author = html.escape((sn.get("authorDisplayName") or "Viewer").strip())
-        text = html.escape((sn.get("textDisplay") or "").replace("<br>", " ").strip()[:180])
+        text = html.escape((sn.get("textDisplay") or "").replace("<br>", " ").strip()[:160])
         vid = sn.get("videoId", "")
         link = f"https://youtu.be/{vid}" if vid else ""
-        alerts.append(f"• <b>{author}</b>: {text}" + (f"\n  🔗 {link}" if link else ""))
+        alerts.append(f"• <b>{author}</b>: {text}" + (f" ({link})" if link else ""))
         seen.add(key)
-        if len(alerts) >= 5:
+        if len(alerts) >= 4:
             break
     return alerts
 
 
 # ---------------------------------------------------------
-# 3. FAVORITE CREATORS' VIRAL REEL SPIKES (Meta Business Discovery)
+# 4. OPTIONAL IG CREATOR VIRAL SPIKES
 # ---------------------------------------------------------
 def fetch_ig_creator_spikes(
     ig_user_id: str,
@@ -223,8 +299,7 @@ def fetch_ig_creator_spikes(
     if not ig_user_id or not access_token or not usernames_csv:
         return []
     alerts: list[str] = []
-    usernames = [u.strip().lstrip("@") for u in usernames_csv.split(",") if u.strip()]
-    for uname in usernames[:10]:
+    for uname in [u.strip().lstrip("@") for u in usernames_csv.split(",") if u.strip()][:10]:
         fields = f"business_discovery.username({uname}){{followers_count,media.limit(12){{id,caption,like_count,comments_count,media_type,permalink,timestamp}}}}"
         url = (
             f"https://graph.facebook.com/v21.0/{urllib.parse.quote(ig_user_id)}"
@@ -238,24 +313,17 @@ def fetch_ig_creator_spikes(
         media = data.get("business_discovery", {}).get("media", {}).get("data", [])
         if len(media) < 4:
             continue
-        eng_scores = [int(m.get("like_count") or 0) + int(m.get("comments_count") or 0) * 3 for m in media]
-        avg_eng = sum(eng_scores) / max(1, len(eng_scores))
-        for m, score in zip(media[:4], eng_scores[:4]):
+        scores = [int(m.get("like_count") or 0) + int(m.get("comments_count") or 0) * 3 for m in media]
+        avg = sum(scores) / max(1, len(scores))
+        for m, sc in zip(media[:4], scores[:4]):
             mid = m.get("id", "")
             key = f"ig_spike:{mid}"
-            if not mid or key in seen or avg_eng <= 0:
+            if not mid or key in seen or avg <= 0:
                 continue
-            if score >= avg_eng * spike_multiplier and score >= 100:
-                ratio = score / avg_eng
-                cap = html.escape((m.get("caption") or "Reel").replace("\n", " ").strip()[:110])
+            if sc >= avg * spike_multiplier and sc >= 100:
+                cap = html.escape((m.get("caption") or "Reel").replace("\n", " ").strip()[:100])
                 link = html.escape(m.get("permalink") or "")
-                alerts.append(
-                    f"• 🔥 <b>@{html.escape(uname)}</b> ki post <b>{ratio:.1f}x spike</b> kar rahi hai!\n"
-                    f"  Likes: {m.get('like_count', 0)} | Comments: {m.get('comments_count', 0)}\n"
-                    f"  Topic: {cap}\n"
-                    f"  🎬 <i>Recommendation:</i> Is topic par apni Reel banao!\n"
-                    f"  🔗 {link}"
-                )
+                alerts.append(f"• 🔥 <b>@{html.escape(uname)}</b> ({sc/avg:.1f}x spike): {cap}\n  🔗 {link}")
                 seen.add(key)
     return alerts
 
@@ -278,10 +346,10 @@ def send_telegram(token: str, chat_id: str, text: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--limit", type=int, default=8)
+    parser.add_argument("--limit", type=int, default=6)
     args = parser.parse_args()
 
-    seen = load_seen()
+    seen = set(load_json(SEEN_FILE, []))
     today = datetime.now(IST).strftime("%d %b %Y • %I:%M %p IST")
 
     # 1. Daily Gaming News
@@ -296,10 +364,25 @@ def main() -> None:
 
     lines = [
         "🎮 <b>KAIROX TRIGGER — DAILY BRIEFING</b>",
-        f"<i>{today} | Mainstream Reels &amp; Shorts</i>",
+        f"<i>{today}</i>",
         "",
-        "<b>📰 TOP GAMING NEWS &amp; FREEBIES</b>",
     ]
+
+    # 2. YouTube Stats & Latest 3 Uploads
+    yt_key = os.environ.get("YOUTUBE_API_KEY", "").strip()
+    yt_ch = os.environ.get("YOUTUBE_CHANNEL_ID", "").strip()
+    yt_snapshot = None
+    try:
+        stat_lines, yt_snapshot = fetch_youtube_stats(yt_key, yt_ch)
+        if stat_lines:
+            lines.append("<b>📊 YOUTUBE CHANNEL STATS (@kairoxtriggerr)</b>")
+            lines.extend(stat_lines)
+            lines.append("")
+    except Exception as e:
+        print(f"WARN YouTube stats: {e}")
+
+    # 3. Top Gaming News & Freebies
+    lines.append("<b>📰 TOP GAMING NEWS &amp; FREEBIES</b>")
     for i, it in enumerate(items, start=1):
         lines.append(f"<b>{i}. {html.escape(it['title'])}</b>")
         lines.append(f"• {html.escape(it['detail'])}")
@@ -308,43 +391,46 @@ def main() -> None:
             lines.append(f"• 🔗 {html.escape(it['link'])}")
         lines.append("")
 
-    # 2. YouTube New Comments
-    yt_key = os.environ.get("YOUTUBE_API_KEY", "").strip()
-    yt_ch = os.environ.get("YOUTUBE_CHANNEL_ID", "").strip()
-    yt_alerts: list[str] = []
+    # 4. YouTube New Comments
     try:
         yt_alerts = fetch_youtube_new_comments(yt_key, yt_ch, seen)
+        if yt_alerts:
+            lines.append("<b>💬 NEW YOUTUBE COMMENTS</b>")
+            lines.extend(yt_alerts)
+            lines.append("")
     except Exception as e:
         print(f"WARN YouTube comments: {e}")
-    if yt_alerts:
-        lines.append("<b>💬 NEW YOUTUBE COMMENTS</b>")
-        lines.extend(yt_alerts)
-        lines.append("")
 
-    # 3. Favorite Creators' Viral Reel Spikes
-    ig_uid = os.environ.get("IG_USER_ID", "").strip()
-    ig_tok = os.environ.get("IG_ACCESS_TOKEN", "").strip()
-    ig_watch = os.environ.get("WATCH_IG_USERNAMES", "").strip()
-    ig_alerts: list[str] = []
+    # 5. Optional IG Creator Spikes
     try:
-        ig_alerts = fetch_ig_creator_spikes(ig_uid, ig_tok, ig_watch, seen)
+        ig_alerts = fetch_ig_creator_spikes(
+            os.environ.get("IG_USER_ID", "").strip(),
+            os.environ.get("IG_ACCESS_TOKEN", "").strip(),
+            os.environ.get("WATCH_IG_USERNAMES", "").strip(),
+            seen,
+        )
+        if ig_alerts:
+            lines.append("<b>🚀 CREATOR VIRAL REEL SPIKES</b>")
+            lines.extend(ig_alerts)
+            lines.append("")
     except Exception as e:
         print(f"WARN IG spikes: {e}")
-    if ig_alerts:
-        lines.append("<b>🚀 CREATOR VIRAL REEL SPIKES</b>")
-        lines.extend(ig_alerts)
-        lines.append("")
 
-    lines.append("Reply 1–8 to pick today's Reel topic! 🔥")
-    msg = "\n".join(lines)[:4000]  # Telegram 4096-char safe limit
+    lines.append("Laptop par number (1–6) batao — us topic par Reel banayenge! 🔥")
+    msg = "\n".join(lines)[:4000]
+
+    # Save latest_news.json for Antigravity (no secrets!)
+    save_json(LATEST_NEWS_FILE, {"generated_at_ist": today, "news": items, "youtube": yt_snapshot})
 
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     if token and chat_id:
         send_telegram(token, chat_id, msg)
-        save_seen(seen)
+        save_json(SEEN_FILE, sorted(seen)[-500:])
+        if yt_snapshot:
+            save_json(STATS_FILE, yt_snapshot)
     else:
-        print("DRY_RUN (set TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID to send):")
+        print("DRY_RUN:")
         print(msg)
 
 
