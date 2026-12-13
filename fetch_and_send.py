@@ -42,7 +42,10 @@ MAINSTREAM_RE = [re.compile(p, re.I) for p in MAINSTREAM_PATTERNS]
 OBSCURE_SKIP = [
     "wordle", "crossword", "connections", "strands", "ny times",
     "board game", "miniature", "tabletop", "new world of steam",
-    "hints and answers", "answers today", "quiz",
+    "hints and answers", "answers today", "quiz", "redeem code",
+    "redeem codes", "sensitivity settings", "best sensitivity",
+    "how to download", "tier list", "best loadout", "patch notes",
+    "wallpaper", "nicknames", "stylish name", "diamond hack",
 ]
 
 
@@ -148,10 +151,10 @@ def fetch_steam_freebies() -> list[dict]:
 
 def fetch_rss_mainstream(max_items: int = 8) -> list[dict]:
     feeds = [
-        ("Google News India", "https://news.google.com/rss/search?q=(BGMI+OR+PUBG+OR+%22Free+Fire%22+OR+%22GTA+6%22+OR+RDR2+OR+%22God+of+War%22+OR+Valorant+OR+Minecraft+OR+%22Resident+Evil%22+OR+%22Witcher+4%22+OR+%22Epic+Games%22+free)+when:2d&hl=en-IN&gl=IN&ceid=IN:en"),
+        ("TalkEsport India", "https://www.talkesport.com/feed/"),
+        ("Google News India Creators/Drama", "https://news.google.com/rss/search?q=(BGMI+OR+%22BGMI+Air%22+OR+%22Free+Fire%22+OR+Raistar+OR+%22Aaryan+Kelvin%22+OR+S8UL+OR+GodLike+OR+Techno+Gamerz)+when:2d&hl=en-IN&gl=IN&ceid=IN:en"),
+        ("Google News Viral Gaming", "https://news.google.com/rss/search?q=(%22GTA+6%22+OR+%22Steam+sale%22+OR+%22Epic+Games+free%22+OR+%22Assassin%27s+Creed%22+OR+%22Dying+Light%22+OR+RDR2+OR+%22Witcher+4%22)+when:2d&hl=en-IN&gl=IN&ceid=IN:en"),
         ("IGN", "https://feeds.ign.com/ign/games-all"),
-        ("GamesRadar", "https://www.gamesradar.com/rss/"),
-        ("r/IndianGaming", "https://www.reddit.com/r/IndianGaming/hot/.rss?limit=15"),
     ]
     seen_titles: set[str] = set()
     picked: list[dict] = []
