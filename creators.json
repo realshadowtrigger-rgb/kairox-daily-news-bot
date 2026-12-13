@@ -17,6 +17,14 @@
       "added_on": "2026-12-13"
     },
     {
+      "name": "Lazy SSGames",
+      "requested_handle": "Lazy SSGames",
+      "instagram_handle": "lazyssgames",
+      "youtube_handle": "@LazySSGames",
+      "priority": true,
+      "added_on": "2026-12-13"
+    },
+    {
       "name": "Lazy Assassin",
       "requested_handle": "Lazy assasian",
       "instagram_handle": "lazyassassin",
@@ -37,6 +45,14 @@
       "requested_handle": "Venom's Gaming",
       "instagram_handle": "venomsgaming",
       "youtube_handle": "@VenomsGaming",
+      "priority": true,
+      "added_on": "2026-12-13"
+    },
+    {
+      "name": "Venom's Gaming Special",
+      "requested_handle": "Venom's Gaming Special",
+      "instagram_handle": "venomsgamingspecial",
+      "youtube_handle": "@VenomsGamingSpecial",
       "priority": true,
       "added_on": "2026-12-13"
     },
