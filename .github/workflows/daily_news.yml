@@ -26,8 +26,9 @@ jobs:
           IG_USER_ID: ${{ secrets.IG_USER_ID }}
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
           WATCH_IG_USERNAMES: ${{ secrets.WATCH_IG_USERNAMES }}
-        run: python fetch_and_send.py --limit 6
-        python audience_intelligence.py --send-alerts
+               run: |
+          python fetch_and_send.py --limit 6
+          python audience_intelligence.py --send-alerts
       - name: Save cache & latest_news.json
         run: |
           if [ -n "$(git status --porcelain seen_links.json yt_stats.json latest_news.json)" ]; then
