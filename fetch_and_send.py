@@ -46,7 +46,34 @@ OBSCURE_SKIP = [
     "redeem codes", "sensitivity settings", "best sensitivity",
     "how to download", "tier list", "best loadout", "patch notes",
     "wallpaper", "nicknames", "stylish name", "diamond hack",
+    "opening hours", "exhibition", "last admission", "archive store",
+    "beyondthestrand", "closing early", "after six tickets", "time slots",
+    "merch store", "pop-up shop", "sold out",
 ]
+
+HIGH_IMPACT_RE = re.compile(
+    r"(free|giveaway|free-to-play|free to play|holiday sale|mega sale|announce|announced|announcement|"
+    r"trailer|teaser|release date|launch|reveal|revealed|leak|leaked|mystery game|"
+    r"gta\s*6|gta\s*vi|grand theft auto|death stranding|witcher\s*4|cyberpunk|resident evil|"
+    r"god of war|spider-?man|wolverine|red dead|rdr2|elden ring|fortnite|"
+    r"world premiere|gameplay|delayed|cancelled|no longer coming|removed|shutdown|layoff|acquisition|"
+    r"epic games|steam|ps5|playstation|xbox|breaking|confirmed|record|viral|biggest|massive|huge)",
+    re.I,
+)
+
+HYPE_TERMS = [
+    ("free", 5), ("giveaway", 5), ("mystery game", 6), ("leak", 5), ("leaked", 5),
+    ("gta 6", 6), ("gta vi", 6), ("rockstar", 4), ("epic games", 4),
+    ("trailer", 4), ("reveal", 4), ("release date", 4), ("announced", 4),
+    ("breaking", 5), ("no longer coming", 5), ("cancelled", 5), ("delayed", 4),
+    ("free to play", 5), ("free-to-play", 5), ("steam", 3), ("ps5", 3), ("xbox", 3),
+    ("witcher 4", 5), ("resident evil", 4), ("death stranding", 4), ("fortnite", 3),
+    ("duggalsahab", 6), ("sc0utop", 5), ("bgmi", 3), ("techno gamerz", 4),
+]
+
+def hype_score(title: str) -> int:
+    tl = title.lower()
+    return sum(pts for term, pts in HYPE_TERMS if term in tl)
 
 
 def http_get(url: str, timeout: int = 20) -> bytes:
@@ -175,11 +202,11 @@ def fetch_steam_freebies() -> list[dict]:
     return found[:2]
 
 
-def fetch_twitter_gaming_news(seen: set[str], max_items: int = 4) -> list[dict]:
-    """FREE (₹0/month) X/Twitter gaming news radar covering publishers, news portals, insiders & DuggalSahab007."""
+def fetch_twitter_gaming_news(seen: set[str], max_items: int = 3) -> list[dict]:
+    """FREE (₹0/month) high-impact X/Twitter gaming radar (no exhibition/event noise, max 1 Kojima tweet)."""
     feeds = [
-        ("X/Twitter Publishers", "https://news.google.com/rss/search?q=site:x.com+(Hideo+Kojima+OR+HIDEO_KOJIMA_EN+OR+Rockstar+OR+RockstarGames+OR+Ubisoft+OR+EpicGames+OR+Steam+OR+PlayStation+OR+Xbox+OR+Capcom+OR+CDPR)+when:1d&hl=en-IN&gl=IN&ceid=IN:en"),
-        ("X/Twitter News Portals", "https://news.google.com/rss/search?q=site:x.com+(Wario64+OR+IGN+OR+Dexerto+OR+PCGamer+OR+Eurogamer+OR+GameSpot+OR+InsiderGaming+OR+jasonschreier+OR+%22GTA+6%22+OR+%22Death+Stranding%22+OR+%22Epic+Games+free%22)+when:1d&hl=en-IN&gl=IN&ceid=IN:en"),
+        ("X/Twitter Breaking", "https://news.google.com/rss/search?q=site:x.com+(%22GTA+6%22+OR+%22Epic+Games%22+OR+%22free+game%22+OR+Rockstar+OR+Ubisoft+OR+Steam+OR+PlayStation+OR+Xbox+OR+Capcom+OR+CDPR)+(announcement+OR+trailer+OR+leak+OR+free+OR+sale+OR+release+OR+breaking)+when:1d&hl=en-IN&gl=IN&ceid=IN:en"),
+        ("X/Twitter News Portals", "https://news.google.com/rss/search?q=site:x.com+(Wario64+OR+IGN+OR+Dexerto+OR+PCGamer+OR+Eurogamer+OR+GameSpot+OR+InsiderGaming+OR+jasonschreier+OR+%22Death+Stranding%22+OR+%22Epic+Games+free%22)+when:1d&hl=en-IN&gl=IN&ceid=IN:en"),
         ("X/Twitter Indian Creators", "https://news.google.com/rss/search?q=(DuggalSahab007+OR+duggalsaab007+OR+sc0utOP+OR+BGMI+OR+%22Lazy+Assassin%22+OR+S8UL+OR+GodLike)+site:x.com+when:2d&hl=en-IN&gl=IN&ceid=IN:en"),
     ]
     extra = os.environ.get("X_RSS_URLS", "").strip()
@@ -189,6 +216,7 @@ def fetch_twitter_gaming_news(seen: set[str], max_items: int = 4) -> list[dict]:
 
     picked: list[dict] = []
     batch_titles: set[str] = set()
+    kojima_count = 0
     for label, url in feeds:
         try:
             root = ET.fromstring(http_get(url))
@@ -196,7 +224,7 @@ def fetch_twitter_gaming_news(seen: set[str], max_items: int = 4) -> list[dict]:
             print(f"WARN {label}: {e}")
             continue
         entries = root.findall(".//item") or root.findall("{http://www.w3.org/2005/Atom}entry")
-        for item in entries[:20]:
+        for item in entries[:25]:
             title = html.unescape(
                 (item.findtext("title") or item.findtext("{http://www.w3.org/2005/Atom}title") or "").strip()
             )
@@ -206,21 +234,36 @@ def fetch_twitter_gaming_news(seen: set[str], max_items: int = 4) -> list[dict]:
             link = (link_el.text or link_el.attrib.get("href") or "").strip() if link_el is not None else ""
             if not title:
                 continue
+            tl = title.lower()
+            # Strict noise filter (no exhibition hours, merch, ticket sales, promos, low-hype chatter)
+            if any(b in tl for b in OBSCURE_SKIP):
+                continue
+            # Require strong hype/impact signal; cap Hideo Kojima to max 1 bombshell post per day
+            is_kojima = ("kojima" in tl or "hideo" in tl or "beyondthestrand" in tl)
+            if is_kojima and (kojima_count >= 1 or not HIGH_IMPACT_RE.search(title)):
+                continue
+            if not label.startswith("X Feed") and hype_score(title) < 5:
+                continue
             cand = {
                 "source": label,
                 "title": f"𝕏 {title}",
-                "detail": f"Source: {label}",
+                "detail": f"Source: {label} • Hype {hype_score(title)}",
                 "link": link,
-                "hook": f"Twitter/X pe viral update: {title[:90]}",
+                "hook": f"Twitter/X pe HIGH-HYPE update: {title[:90]}",
+                "_score": hype_score(title),
             }
             nt = normalize_title(cand["title"])
             if nt in batch_titles or is_news_seen(cand, seen):
                 continue
             batch_titles.add(nt)
+            if is_kojima:
+                kojima_count += 1
             picked.append(cand)
-            if len(picked) >= max_items:
-                return picked
-    return picked
+    # Sort strictly by highest hype score first so only the BIGGEST updates make the cut
+    picked.sort(key=lambda x: x.get("_score", 0), reverse=True)
+    for p in picked:
+        p.pop("_score", None)
+    return picked[:max_items]
 
 
 def fetch_rss_mainstream(seen: set[str], max_items: int = 8) -> list[dict]:
