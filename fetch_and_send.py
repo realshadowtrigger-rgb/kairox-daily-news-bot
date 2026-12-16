@@ -85,6 +85,32 @@ def save_json(path: Path, obj) -> None:
     path.write_text(json.dumps(obj, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def normalize_title(title: str) -> str:
+    # Strip trailing " - Source Name" from Google News headlines & normalize punctuation
+    base = re.sub(r"\s+-\s+[^-]{2,40}$", "", title.strip().lower())
+    base = re.sub(r"[^a-z0-9]+", " ", base).strip()
+    return base[:90]
+
+
+def is_news_seen(item: dict, seen: set[str]) -> bool:
+    link = (item.get("link") or "").strip().lower().rstrip("/")
+    tk = normalize_title(item.get("title") or "")
+    if link and f"news_url:{link}" in seen:
+        return True
+    if tk and f"news_title:{tk}" in seen:
+        return True
+    return False
+
+
+def mark_news_seen(item: dict, seen: set[str]) -> None:
+    link = (item.get("link") or "").strip().lower().rstrip("/")
+    tk = normalize_title(item.get("title") or "")
+    if link:
+        seen.add(f"news_url:{link}")
+    if tk:
+        seen.add(f"news_title:{tk}")
+
+
 # ---------------------------------------------------------
 # 1. DAILY MAINSTREAM GAMING NEWS & FREEBIES
 # ---------------------------------------------------------
@@ -149,7 +175,55 @@ def fetch_steam_freebies() -> list[dict]:
     return found[:2]
 
 
-def fetch_rss_mainstream(max_items: int = 8) -> list[dict]:
+def fetch_twitter_gaming_news(seen: set[str], max_items: int = 4) -> list[dict]:
+    """FREE (₹0/month) X/Twitter gaming news radar covering publishers, news portals, insiders & DuggalSahab007."""
+    feeds = [
+        ("X/Twitter Publishers", "https://news.google.com/rss/search?q=site:x.com+(Hideo+Kojima+OR+HIDEO_KOJIMA_EN+OR+Rockstar+OR+RockstarGames+OR+Ubisoft+OR+EpicGames+OR+Steam+OR+PlayStation+OR+Xbox+OR+Capcom+OR+CDPR)+when:1d&hl=en-IN&gl=IN&ceid=IN:en"),
+        ("X/Twitter News Portals", "https://news.google.com/rss/search?q=site:x.com+(Wario64+OR+IGN+OR+Dexerto+OR+PCGamer+OR+Eurogamer+OR+GameSpot+OR+InsiderGaming+OR+jasonschreier+OR+%22GTA+6%22+OR+%22Death+Stranding%22+OR+%22Epic+Games+free%22)+when:1d&hl=en-IN&gl=IN&ceid=IN:en"),
+        ("X/Twitter Indian Creators", "https://news.google.com/rss/search?q=(DuggalSahab007+OR+duggalsaab007+OR+sc0utOP+OR+BGMI+OR+%22Lazy+Assassin%22+OR+S8UL+OR+GodLike)+site:x.com+when:2d&hl=en-IN&gl=IN&ceid=IN:en"),
+    ]
+    extra = os.environ.get("X_RSS_URLS", "").strip()
+    if extra:
+        for idx, u in enumerate([x.strip() for x in extra.split(",") if x.strip()][:10], start=1):
+            feeds.insert(0, (f"X Feed {idx}", u))
+
+    picked: list[dict] = []
+    batch_titles: set[str] = set()
+    for label, url in feeds:
+        try:
+            root = ET.fromstring(http_get(url))
+        except Exception as e:
+            print(f"WARN {label}: {e}")
+            continue
+        entries = root.findall(".//item") or root.findall("{http://www.w3.org/2005/Atom}entry")
+        for item in entries[:20]:
+            title = html.unescape(
+                (item.findtext("title") or item.findtext("{http://www.w3.org/2005/Atom}title") or "").strip()
+            )
+            link_el = item.find("link")
+            if link_el is None:
+                link_el = item.find("{http://www.w3.org/2005/Atom}link")
+            link = (link_el.text or link_el.attrib.get("href") or "").strip() if link_el is not None else ""
+            if not title:
+                continue
+            cand = {
+                "source": label,
+                "title": f"𝕏 {title}",
+                "detail": f"Source: {label}",
+                "link": link,
+                "hook": f"Twitter/X pe viral update: {title[:90]}",
+            }
+            nt = normalize_title(cand["title"])
+            if nt in batch_titles or is_news_seen(cand, seen):
+                continue
+            batch_titles.add(nt)
+            picked.append(cand)
+            if len(picked) >= max_items:
+                return picked
+    return picked
+
+
+def fetch_rss_mainstream(seen: set[str], max_items: int = 8) -> list[dict]:
     feeds = [
         ("TalkEsport India", "https://www.talkesport.com/feed/"),
         ("Google News India Creators/Drama", "https://news.google.com/rss/search?q=(BGMI+OR+%22BGMI+Air%22+OR+%22Free+Fire%22+OR+Raistar+OR+%22Aaryan+Kelvin%22+OR+S8UL+OR+GodLike+OR+Techno+Gamerz)+when:2d&hl=en-IN&gl=IN&ceid=IN:en"),
@@ -172,17 +246,18 @@ def fetch_rss_mainstream(max_items: int = 8) -> list[dict]:
             if link_el is None:
                 link_el = item.find("{http://www.w3.org/2005/Atom}link")
             link = (link_el.text or link_el.attrib.get("href") or "").strip() if link_el is not None else ""
-            tl = title.lower()
-            if not title or tl in seen_titles or not is_mainstream(title):
-                continue
-            seen_titles.add(tl)
-            picked.append({
+            tl = normalize_title(title)
+            cand = {
                 "source": label,
                 "title": title,
                 "detail": f"Source: {label}",
                 "link": link,
                 "hook": f"Trending gaming update: {title[:95]}",
-            })
+            }
+            if not title or tl in seen_titles or not is_mainstream(title) or is_news_seen(cand, seen):
+                continue
+            seen_titles.add(tl)
+            picked.append(cand)
             if len(picked) >= max_items:
                 return picked
     return picked
@@ -355,15 +430,32 @@ def main() -> None:
     seen = set(load_json(SEEN_FILE, []))
     today = datetime.now(IST).strftime("%d %b %Y • %I:%M %p IST")
 
-    # 1. Daily Gaming News
+    # 1. Daily Gaming News (deduplicated persistently via seen_links.json!)
     items: list[dict] = []
     for fn in (fetch_epic_free_games, fetch_steam_freebies):
         try:
-            items.extend(fn())
+            for cand in fn():
+                if not is_news_seen(cand, seen):
+                    items.append(cand)
         except Exception as e:
             print(f"WARN {fn.__name__}: {e}")
-    items.extend(fetch_rss_mainstream(max_items=args.limit))
-    items = items[: args.limit]
+    try:
+        items.extend(fetch_twitter_gaming_news(seen, max_items=3))
+    except Exception as e:
+        print(f"WARN fetch_twitter_gaming_news: {e}")
+    items.extend(fetch_rss_mainstream(seen, max_items=max(args.limit, 8)))
+    # Final cross-source dedup by normalized title
+    deduped: list[dict] = []
+    run_titles: set[str] = set()
+    for it in items:
+        nt = normalize_title(it.get("title") or "")
+        if nt and nt in run_titles:
+            continue
+        run_titles.add(nt)
+        deduped.append(it)
+        if len(deduped) >= args.limit:
+            break
+    items = deduped
 
     lines = [
         "🎮 <b>KAIROX TRIGGER — DAILY BRIEFING</b>",
@@ -428,8 +520,10 @@ def main() -> None:
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     if token and chat_id:
+        for it in items:
+            mark_news_seen(it, seen)
         send_telegram(token, chat_id, msg)
-        save_json(SEEN_FILE, sorted(seen)[-500:])
+        save_json(SEEN_FILE, sorted(seen)[-1200:])
         if yt_snapshot:
             save_json(STATS_FILE, yt_snapshot)
     else:
