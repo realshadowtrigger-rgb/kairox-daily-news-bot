@@ -2,18 +2,25 @@ name: Daily Kairox Gaming News + YT + IG Alerts (9 AM IST)
 
 on:
   schedule:
-    # 03:30 UTC = 09:00 AM IST every day
-    - cron: '30 3 * * *'
+    # 03:32 UTC = 09:02 AM IST every day (off-peak minute avoids GitHub cron congestion)
+    - cron: '32 3 * * *'
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: kairox-daily-news
+  cancel-in-progress: false
+
 jobs:
   send-daily-briefing:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -28,14 +35,21 @@ jobs:
           WATCH_IG_USERNAMES: ${{ secrets.WATCH_IG_USERNAMES }}
           X_RSS_URLS: ${{ secrets.X_RSS_URLS }}
         run: |
-          python fetch_and_send.py --limit 6
-          python audience_intelligence.py --send-alerts
+          python fetch_and_send.py --limit 6 || echo "WARN: fetch_and_send exited non-zero, continuing..."
+          python audience_intelligence.py --send-alerts || echo "WARN: audience_intelligence exited non-zero, continuing..."
       - name: Save cache & latest_news.json
         run: |
-          if [ -n "$(git status --porcelain seen_links.json yt_stats.json latest_news.json)" ]; then
-            git config user.name "kairox-news-bot"
-            git config user.email "bot@users.noreply.github.com"
-            git add seen_links.json yt_stats.json latest_news.json
-            git commit -m "chore: update daily news & yt stats"
-            git push
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          FILES=""
+          for f in seen_links.json yt_stats.json latest_news.json latest_audience_intelligence.json latest_daily_report_ppt.txt; do
+            if [ -f "$f" ]; then FILES="$FILES $f"; fi
+          done
+          if [ -n "$FILES" ]; then
+            git add $FILES
+            if ! git diff --cached --quiet; then
+              git commit -m "chore: update daily news, yt stats & audience intelligence"
+              git pull --rebase --autostash origin "${{ github.ref_name }}" || true
+              git push || echo "WARN: git push skipped after rebase conflict"
+            fi
           fi
