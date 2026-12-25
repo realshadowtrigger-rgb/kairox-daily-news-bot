@@ -370,11 +370,14 @@ def main():
         sent_count = 0
         for item in combined:
             if item["score"] >= 75 and item["link"] not in seen:
-                if send_telegram_if_configured(format_breaking_alert(item)):
-                    seen.add(item["link"])
-                    sent_count += 1
-                    if sent_count >= 3:
-                        break
+                try:
+                    if send_telegram_if_configured(format_breaking_alert(item)):
+                        seen.add(item["link"])
+                        sent_count += 1
+                        if sent_count >= 3:
+                            break
+                except Exception as exc:
+                    print(f"WARN send_telegram_if_configured failed: {exc}")
         SEEN_FILE.write_text(json.dumps(sorted(seen), indent=2), encoding="utf-8")
         print(f"SENT_ALERTS={sent_count}")
 
